@@ -4,7 +4,7 @@
 
 **Live Patient App:** [medi-connect-lake.vercel.app](https://medi-connect-lake.vercel.app) | **Doctor & Admin Portal:** [medi-connect-2.vercel.app](https://medi-connect-2.vercel.app)
 
-MediConnect is a telemedicine app where patients book doctors, chat in real time, and join video consultations. I first built it as a normal MERN app on Vercel and Render. Later, I moved it to AWS EKS from scratch to learn how real deployments work: Terraform for the infra, multi-stage Docker images, GitHub Actions with SonarCloud and Trivy for CI, ArgoCD for deploys, and Grafana to watch the cluster. This repo is mostly about that second part.
+MediConnect is a full-stack telemedicine platform where patients book doctors, chat in real time, and join video consultations. I first built it as a MERN app on Vercel and Render, and later moved it onto AWS EKS from scratch to learn how real cloud deployments work (Terraform, multi-stage Docker, GitHub Actions with SonarCloud and Trivy, ArgoCD, and Grafana). This repo covers both the full-stack application and its AWS EKS infrastructure.
 
 > **Why the live link is on Vercel/Render:** I deployed and tested the full stack on AWS EKS (screenshots below). Keeping an EKS control plane, NAT Gateway, and three EC2 worker nodes running idle costs over `$110/month`, so I tore the cluster down after verifying everything and kept the free Vercel + Render setup live for UI demos. Every push to `main` still runs Terraform, Kubernetes (`kubeconform`), and Docker build checks in GitHub Actions.
 
@@ -48,7 +48,19 @@ flowchart TD
 
 ---
 
-## What I built (and what broke along the way)
+## Full-stack application features
+
+I split the app into three parts: a **Node.js + Express + Socket.IO API** (`backened/`), a **Patient web app** (`fronted/`), and a separate **Doctor & Admin portal** (`admin/`), all backed by MongoDB Atlas and Cloudinary.
+
+- **Three-role auth & OTP verification:** Separate JWT middlewares (`authUser`, `authDoctor`, `authAdmin`) isolate Patient, Doctor, and Admin routes, with Brevo SMTP OTP verification during signup.
+- **Real-time doctor-patient chat (Socket.IO):** Each booked appointment gets its own Socket.IO room (`join_room`) with live online/offline presence tracking, typing indicators, `message_seen` read receipts stored in MongoDB, and medical report uploads via Cloudinary.
+- **HD video consultations (Agora WebRTC):** The backend dynamically signs scoped Agora RTC tokens (`agora-token`) per appointment channel so only the matched doctor and patient can join the video call.
+- **Appointment booking & Razorpay payments:** Patients pick available doctor slots (with slot-conflict prevention) and pay online via Razorpay with server-side payment verification.
+- **Doctor & Admin dashboards:** Doctors can accept/cancel appointments, track earnings, and toggle availability; Admins can onboard doctors, monitor platform-wide bookings, and manage system availability.
+
+---
+
+## Cloud & DevOps (what I built and what broke along the way)
 
 ### 1. AWS VPC and EKS with Terraform (`terraform/`)
 I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Gateway, IAM roles, and the EKS v1.31 node group in Terraform.
@@ -66,9 +78,6 @@ I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Ga
 - Three path-filtered workflows (`backend.yml`, `frontend.yml`, `admin.yml`) run SonarCloud, build the image, scan it with Trivy, and push to ECR. Trivy is currently set to `exit-code: '0'` (report mode) while migrating; flipping it to `'1'` turns it into a blocking gate. SonarCloud flagged 13 legacy security issues and code duplications that are tracked for cleanup.
 - `ci-validate.yml` runs on every push to `main` without AWS credentials: `terraform validate`, `kubeconform` against Kubernetes 1.31, and all three Docker builds.
 - ArgoCD watches `k8s/` and keeps the 6 app pods synced, while Grafana tracks cluster and pod-level CPU/memory.
-
-### 4. The app itself
-Three roles (Patient, Doctor, Admin) with JWT auth and Brevo OTP verification, appointment booking with Razorpay payment verification, room-scoped Socket.IO chat (online status, typing indicators, read receipts, Cloudinary medical reports), and Agora WebRTC video calls.
 
 ---
 

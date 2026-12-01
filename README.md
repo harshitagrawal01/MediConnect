@@ -2,7 +2,8 @@
 
 [![CI Validation](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml/badge.svg)](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml)
 
-**Live Patient App:** [medi-connect-lake.vercel.app](https://medi-connect-lake.vercel.app) | **Doctor & Admin Portal:** [medi-connect-2.vercel.app](https://medi-connect-2.vercel.app)
+**Live Patient App:** [medi-connect-lake.vercel.app](https://medi-connect-lake.vercel.app) | **Doctor & Admin Portal:** [medi-connect-2.vercel.app](https://medi-connect-2.vercel.app)  
+*(Note: the live demo backend runs on Render's free tier, so the first request after idle takes ~45–60 seconds to wake up.)*
 
 MediConnect is a full-stack telemedicine platform where patients book doctors, chat in real time, and join video consultations. I first built it as a MERN app on Vercel and Render, and later moved it onto AWS EKS from scratch to learn how real cloud deployments work (Terraform, multi-stage Docker, GitHub Actions with SonarCloud and Trivy, ArgoCD, and Grafana). This repo covers both the full-stack application and its AWS EKS infrastructure.
 
@@ -48,15 +49,15 @@ flowchart TD
 
 ---
 
-## Full-stack application features
+## Full-stack application
 
-I split the app into three parts: a **Node.js + Express + Socket.IO API** (`backened/`), a **Patient web app** (`fronted/`), and a separate **Doctor & Admin portal** (`admin/`), all backed by MongoDB Atlas and Cloudinary.
+I split the app into three parts: a Node.js + Express + Socket.IO API (`backened/`), a Patient web app (`fronted/`), and a Doctor & Admin portal (`admin/`), backed by MongoDB Atlas and Cloudinary.
 
-- **Three-role auth & OTP verification:** Separate JWT middlewares (`authUser`, `authDoctor`, `authAdmin`) isolate Patient, Doctor, and Admin routes, with Brevo SMTP OTP verification during signup.
-- **Real-time doctor-patient chat (Socket.IO):** Each booked appointment gets its own Socket.IO room (`join_room`) with live online/offline presence tracking, typing indicators, `message_seen` read receipts stored in MongoDB, and medical report uploads via Cloudinary.
-- **HD video consultations (Agora WebRTC):** The backend dynamically signs scoped Agora RTC tokens (`agora-token`) per appointment channel so only the matched doctor and patient can join the video call.
-- **Appointment booking & Razorpay payments:** Patients pick available doctor slots (with slot-conflict prevention) and pay online via Razorpay with server-side payment verification.
-- **Doctor & Admin dashboards:** Doctors can accept/cancel appointments, track earnings, and toggle availability; Admins can onboard doctors, monitor platform-wide bookings, and manage system availability.
+- Patients, Doctors, and Admins each authenticate through separate JWT middlewares (`authUser`, `authDoctor`, `authAdmin`), with Brevo SMTP OTP verification during signup and password reset.
+- Each booked appointment gets its own Socket.IO room (`join_room`) supporting live online/offline presence, typing indicators, `message_seen` read receipts persisted in MongoDB, and medical file sharing via Cloudinary.
+- For video calls, `videoController.js` checks that the appointment is paid, active, and not cancelled before signing a 1-hour Agora RTC token scoped to the appointment ID channel.
+- Doctors track booked slots per date in MongoDB (`slots_booked`) to prevent double-booking and release slots automatically on cancellation, paired with Razorpay order creation and server-side payment verification.
+- Doctors can accept or cancel appointments and track earnings from their dashboard, while Admins onboard doctors and monitor platform-wide bookings.
 
 ---
 
@@ -90,6 +91,9 @@ I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Ga
 | **Terraform state** | Local state (single-dev project) | Remote S3 backend + state locking (did this in my next project, `MoSPI-APIx`) |
 | **Image tags** | `:latest` watched by ArgoCD | Immutable Git SHA tags + ArgoCD Image Updater |
 | **Node sizing** | `3 x t3.small` (33 pod ENI limit) | `t3.medium` or VPC CNI Prefix Delegation for higher pod density |
+| **Socket.IO across replicas** | In-memory `onlineUsers` map & default Socket.IO adapter across 2 pods | Add `@socket.io/redis-adapter` + sticky sessions so chat & presence sync across pods |
+| **Slot-booking concurrency** | Read-then-write check on `doctor.slots_booked` | Atomic MongoDB `findOneAndUpdate` filter or unique compound index on `(docId, slotDate, slotTime)` |
+| **Video token auth** | Checks appointment payment & status before signing Agora RTC token | Enforce JWT caller-ownership check (`req.userId === appointment.userId` / `docId`) on the token endpoint |
 
 ---
 

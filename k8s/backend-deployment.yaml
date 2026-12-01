@@ -29,15 +29,17 @@ spec:
           envFrom:
             - secretRef:
                 name: mediconnect-backend-secret
+          # Readiness checks live MongoDB connectivity so traffic stops if DB drops
           readinessProbe:
             httpGet:
               path: /api/health
               port: 4000
             initialDelaySeconds: 5
             periodSeconds: 10
+          # Liveness checks only process responsiveness (avoids CrashLoopBackOff on external DB blips)
           livenessProbe:
             httpGet:
-              path: /api/health
+              path: /
               port: 4000
             initialDelaySeconds: 15
             periodSeconds: 20

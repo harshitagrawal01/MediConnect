@@ -4,9 +4,9 @@
 
 **Live Patient App:** [medi-connect-lake.vercel.app](https://medi-connect-lake.vercel.app) | **Doctor & Admin Portal:** [medi-connect-2.vercel.app](https://medi-connect-2.vercel.app)
 
-**MediConnect** is a full-stack telemedicine platform (MERN, Socket.IO, Agora WebRTC, Razorpay) that I originally built as a web app and later re-architected from scratch onto a production-grade **AWS EKS Kubernetes** stack with **Terraform, Multi-Stage Docker, GitHub Actions (SonarCloud + Trivy), ArgoCD GitOps, and Grafana**.
+**MediConnect** is a full-stack telemedicine platform (MERN, Socket.IO, Agora WebRTC, Razorpay) that I originally built as a web app and later re-architected from scratch onto an **AWS EKS Kubernetes** stack with **Terraform, Multi-Stage Docker, GitHub Actions (SonarCloud + Trivy), ArgoCD GitOps, and Grafana**.
 
-> **Cloud FinOps Note:** I provisioned and ran the full 3-tier stack on **Amazon EKS (v1.31)** across private subnets with a NAT Gateway, ArgoCD, and Grafana (see live production proofs below). Because keeping an EKS control plane + NAT Gateway + worker nodes running idle costs `$110+/month`, I tore down the AWS cluster after verifying the migration and kept the zero-cost **Vercel + Render** deployment live for public UI demos. Every push to `main` still runs automated Terraform, Kubernetes v1.31 (`kubeconform`), and Multi-Stage Docker build validation in GitHub Actions.
+> **Cloud FinOps Note:** I provisioned, deployed, and validated the full 3-tier stack on **Amazon EKS (v1.31)** across private subnets with a NAT Gateway, ArgoCD, and Grafana (see live EKS deployment proofs below). Because keeping an EKS control plane + NAT Gateway + worker nodes running idle costs `$110+/month`, I tore down the AWS cluster after verifying the migration and kept the zero-cost **Vercel + Render** deployment live for public UI demos. Every push to `main` still runs automated Terraform, Kubernetes v1.31 (`kubeconform`), and Multi-Stage Docker build validation in GitHub Actions.
 
 ---
 
@@ -56,14 +56,23 @@ flowchart TD
 ### 2. Hardened Multi-Stage Containers & Kubernetes Resilience (`k8s/` & `Dockerfile`)
 - **Backend (`backened/Dockerfile`):** Multi-stage `node:24-alpine` build stripping dev dependencies (`--omit=dev`) and executing under a dedicated non-root user (`appuser:appgroup`).
 - **Frontends (`fronted/Dockerfile`, `admin/Dockerfile`):** Compiles React 19 + Vite bundles in Node 24 and serves static assets via `nginx:alpine` with custom SPA routing (`nginx.conf`).
-- **Kubernetes Probes & Resource Guards (`k8s/`):** All 3 deployments run 2 replicas with explicit CPU/Memory `requests` and `limits` (preventing noisy-neighbor OOM crashes) plus `readinessProbe` / `livenessProbe` targeting `/api/health`, which dynamically checks live MongoDB connectivity (`mongoose.connection.readyState === 1`).
+- **Kubernetes Probes & Resource Guards (`k8s/`):** All 3 deployments run 2 replicas with explicit CPU/Memory `requests` and `limits` (preventing noisy-neighbor OOM crashes). The backend separates **`readinessProbe`** (`/api/health`, which checks live MongoDB Atlas connectivity `mongoose.connection.readyState === 1`) from **`livenessProbe`** (`/`, which checks only Node.js process health so an external DB blip never triggers a pod restart loop / `CrashLoopBackOff`).
 
 ### 3. DevSecOps CI/CD, GitOps & Observability (`.github/workflows/`)
-- **3 Path-Filtered Delivery Pipelines (`backend.yml`, `frontend.yml`, `admin.yml`):** Run **SonarCloud SAST** static analysis, build multi-stage Docker images, run **Aqua Trivy** container vulnerability scans (`CRITICAL/HIGH` OS & library CVEs), and push verified images to **Amazon ECR**.
+- **3 Path-Filtered Delivery Pipelines (`backend.yml`, `frontend.yml`, `admin.yml`):** Run **SonarCloud SAST** static analysis (which surfaced 13 legacy security findings & code duplications for remediation), build multi-stage Docker images, run **Aqua Trivy** container vulnerability scans (`CRITICAL/HIGH` OS & library CVEs — configured in audit/report mode with `exit-code: '0'` during migration; flip to `exit-code: '1'` for a hard blocking gate), and push images to **Amazon ECR**.
 - **Main-Branch CI Validation (`ci-validate.yml`):** Automatically runs offline `terraform validate`, strict Kubernetes v1.31 schema validation (`kubeconform`), and all 3 Docker builds on every push to `main`.
 - **GitOps & Monitoring:** Continuous delivery managed via **ArgoCD** (`Synced` & `Healthy` across 17 cluster resources) with **Grafana** dashboards tracking cluster-level and `mediconnect` pod-level CPU/memory telemetry.
 
-### 4. Full-Stack Telemedicine Features
+### 4. Cluster Architecture & Design Notes (Trade-Offs)
+| Area | Current Implementation | Next Hardening Step |
+| :--- | :--- | :--- |
+| **Traffic & Ingress** | Per-tier Kubernetes `LoadBalancer` Services (`k8s/*-service.yaml`) | Consolidate behind AWS ALB Ingress Controller + ACM TLS + custom domain |
+| **Secrets Management** | Kubernetes `Secret` (`mediconnect-backend-secret` via `envFrom`) | AWS Secrets Manager + External Secrets Operator |
+| **Terraform State** | Local state (single-developer migration) | Remote S3 backend + DynamoDB locking (implemented in my follow-up `MoSPI-APIx` project) |
+| **ArgoCD & Image Tags** | Watches `k8s/` on Git with auto-sync; `:latest` image tags | Immutable Git SHA tags + ArgoCD Image Updater |
+| **Node Sizing & ENI Limits** | `3 x t3.small` nodes (`11` max pods/node under AWS VPC CNI ENI limits = `33` pod capacity), fitting 6 app pods + 7 ArgoCD + monitoring + `kube-system` | Upgrade to `t3.medium` or enable VPC CNI Prefix Delegation for higher pod density |
+
+### 5. Full-Stack Telemedicine Features
 - **3-Tier JWT RBAC:** Separate authentication middlewares (`authUser`, `authDoctor`, `authAdmin`) with Brevo OTP email verification.
 - **Real-Time Chat & HD Video:** Room-scoped **Socket.IO** messaging (live online/offline presence, typing indicators, `message_seen` read receipts, medical report uploads via Cloudinary) and server-signed **Agora WebRTC** video consultation channels.
 - **Appointments & Payments:** Slot locking, doctor accept/cancel workflows, earnings tracking, and **Razorpay** payment verification.
@@ -95,7 +104,7 @@ kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
 
 ---
 
-## Live AWS EKS, ArgoCD & Grafana Production Proofs
+## Live AWS EKS, ArgoCD & Grafana Deployment Proofs
 
 ### 1. ArgoCD GitOps Application Tree (Healthy & Synced — 6 Running Pods Across 3 Tiers)
 ![ArgoCD GitOps Tree](docs/screenshots/01-argocd-gitops-tree.png)
@@ -112,7 +121,7 @@ kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
 ### 5. GitHub Actions — 3 Independent Path-Filtered DevSecOps CI/CD Pipelines
 ![GitHub Actions Pipelines](docs/screenshots/05-github-actions-pipelines.jpg)
 
-### 6. SonarCloud SAST — Static Code & Security Analysis (`6.9k LOC`)
+### 6. SonarCloud SAST — Automated Security & Code Quality Scan
 ![SonarCloud SAST Overview](docs/screenshots/06-sonarcloud-sast-overview.png)
 
 ---

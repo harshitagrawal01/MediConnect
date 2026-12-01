@@ -15,9 +15,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # Naya add kiya: SonarCloud ko puri history chahiye hoti hai
+          fetch-depth: 0  # Full Git history required for SonarCloud analysis
 
-      # 1. SONARCLOUD SCAN (Build se pehle)
+      # 1. SONARCLOUD SAST SCAN (Before Docker Build)
       - name: SonarCloud Scan
         uses: SonarSource/sonarcloud-github-action@master
         env:
@@ -49,7 +49,7 @@ jobs:
         run: |
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG ./backened
 
-      # 3. TRIVY SCAN (Push karne se pehle check karega)
+      # 3. TRIVY CONTAINER VULNERABILITY SCAN (Before ECR Push)
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         env:
@@ -64,7 +64,7 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
 
-      # 4. PUSH TO ECR (Agar scan pass ho gaya)
+      # 4. PUSH VERIFIED IMAGE TO AMAZON ECR
       - name: Push image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}

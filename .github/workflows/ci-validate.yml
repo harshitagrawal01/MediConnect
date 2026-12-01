@@ -1,0 +1,77 @@
+name: Infrastructure & Container CI Validation
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================
+  # JOB 1: Offline Terraform Validation (AWS VPC + EKS v1.31)
+  # ============================================================
+  validate-terraform:
+    name: "1. Terraform IaC Validation"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.6.0"
+
+      - name: Validate AWS VPC & EKS Terraform
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+  # ============================================================
+  # JOB 2: Kubernetes Manifest Schema Validation (K8s v1.31)
+  # ============================================================
+  validate-kubernetes:
+    name: "2. Kubernetes Manifest Validation (v1.31)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate K8s Deployments & Services with kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar -xz
+          ./kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
+
+  # ============================================================
+  # JOB 3: Multi-Stage Docker Build Verification (All 3 Tiers)
+  # ============================================================
+  verify-docker-builds:
+    name: "3. Multi-Stage Docker Build Verification"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Backend Image (Non-Root node:24-alpine)
+        run: docker build -t mediconnect-backend:ci ./backened
+
+      - name: Build Patient Frontend Image (Vite -> nginx:alpine)
+        run: |
+          docker build \
+            --build-arg VITE_BACKEND_URL=https://api.example.com \
+            --build-arg VITE_SOCKET_URL=https://api.example.com \
+            --build-arg VITE_AGORA_APP_ID=demo-agora-id \
+            --build-arg VITE_RAZORPAY_KEY_ID=rzp_test_demo \
+            -t mediconnect-frontend:ci ./fronted
+
+      - name: Build Admin Portal Image (Vite -> nginx:alpine)
+        run: |
+          docker build \
+            --build-arg VITE_BACKEND_URL=https://api.example.com \
+            --build-arg VITE_SOCKET_URL=https://api.example.com \
+            --build-arg VITE_AGORA_APP_ID=demo-agora-id \
+            -t mediconnect-admin:ci ./admin

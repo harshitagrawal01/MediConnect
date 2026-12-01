@@ -15,9 +15,17 @@ spec:
     spec:
       containers:
         - name: admin
-          image: 389083920935.dkr.ecr.us-east-1.amazonaws.com/mediconnect-admin:latest
+          # Replace 123456789012 with your AWS Account ID
+          image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/mediconnect-admin:latest
           ports:
             - containerPort: 80
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
           readinessProbe:
             httpGet:
               path: /

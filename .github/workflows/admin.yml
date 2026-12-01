@@ -15,9 +15,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # SonarCloud ke liye history fetch karna zaroori hai
+          fetch-depth: 0  # Full Git history required for SonarCloud analysis
 
-      # 1. SONARCLOUD SCAN (Admin-specific project key ke sath)
+      # 1. SONARCLOUD SAST SCAN (Admin-specific project key)
       - name: SonarCloud Scan
         uses: SonarSource/sonarcloud-github-action@master
         env:
@@ -40,7 +40,7 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 2. BUILD DOCKER IMAGE (Aapke Vite args ke sath)
+      # 2. BUILD DOCKER IMAGE (With Vite build args)
       - name: Build image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -53,7 +53,7 @@ jobs:
             --build-arg VITE_SOCKET_URL='${{ secrets.VITE_SOCKET_URL }}' \
             -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG ./admin
 
-      # 3. TRIVY SCAN (Admin image ke liye)
+      # 3. TRIVY CONTAINER VULNERABILITY SCAN (Admin image)
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         env:

@@ -98,10 +98,10 @@ kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
 ## Live AWS EKS, ArgoCD & Grafana Production Proofs
 
 ### 1. ArgoCD GitOps Application Tree (Healthy & Synced — 6 Running Pods Across 3 Tiers)
-![ArgoCD GitOps Tree](docs/screenshots/01-argocd-gitops-tree.jpg)
+![ArgoCD GitOps Tree](docs/screenshots/01-argocd-gitops-tree.png)
 
 ### 2. Amazon EKS v1.31 Cluster (`mediconnect-cluster` — Active in `us-east-1`)
-![AWS EKS Active Cluster](docs/screenshots/02-aws-eks-cluster-active.jpg)
+![AWS EKS Active Cluster](docs/screenshots/02-aws-eks-cluster-active.png)
 
 ### 3. Grafana Observability — Cluster Compute Resources (`argocd`, `mediconnect`, `monitoring`)
 ![Grafana Cluster Metrics](docs/screenshots/03-grafana-cluster-metrics.jpg)
@@ -112,8 +112,8 @@ kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
 ### 5. GitHub Actions — 3 Independent Path-Filtered DevSecOps CI/CD Pipelines
 ![GitHub Actions Pipelines](docs/screenshots/05-github-actions-pipelines.jpg)
 
-### 6. SonarCloud SAST — Static Code & Security Analysis (`8.9k LOC`)
-![SonarCloud SAST Overview](docs/screenshots/06-sonarcloud-sast-overview.jpg)
+### 6. SonarCloud SAST — Static Code & Security Analysis (`6.9k LOC`)
+![SonarCloud SAST Overview](docs/screenshots/06-sonarcloud-sast-overview.png)
 
 ---
 

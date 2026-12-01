@@ -204,7 +204,7 @@ const ChatPage = () => {
     }
     //  Wait for connection then join with role info
     const emitJoin = () => {
-      socket.emit("join_room", { room: appointmentId, role: "doctor" });
+      socket.emit("join_room", { room: appointmentId, role: "doctor", token: localStorage.getItem("dToken") });
     };
 
     if (socket.connected) {

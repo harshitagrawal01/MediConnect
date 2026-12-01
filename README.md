@@ -60,7 +60,7 @@ I split the app into three parts: a Node.js + Express + Socket.IO API (`backened
 - Doctors can accept or cancel appointments and track earnings from their dashboard, while Admins onboard doctors and monitor platform-wide bookings.
 
 **Bugs I found and fixed:**
-- *Video token IDOR:* Originally, `/api/video/get-token` only checked that the appointment ID was paid and active — any logged-in user who guessed an appointment ID could request a token for someone else's consultation. I added JWT verification (`token`/`dtoken`) and compared the caller's ID against `appointment.userId` and `appointment.docId`, returning `403 Forbidden` on mismatch.
+- *Video token & chat room IDOR:* Originally, `/api/video/get-token` and Socket.IO `join_room` only checked the appointment ID — any logged-in user who guessed an appointment ID could join someone else's video call or chat room. I added JWT verification (`token`/`dtoken`) on both endpoints and matched the caller's ID against `appointment.userId` and `appointment.docId` (returning `403 Forbidden` / rejecting the room join on mismatch, and blocking `send_message` unless the socket joined the room).
 - *Slot double-booking race:* My first booking logic read `docData.slots_booked`, checked `.includes(slotTime)` in Node, and saved later — two patients clicking the same slot in the same millisecond could both succeed. I replaced it with a single atomic `doctorModel.findOneAndUpdate({ _id, available: true, "slots_booked.<date>": { $ne: slotTime } }, { $push: ... })` plus a `$pull` rollback if saving the appointment document fails.
 
 ---
@@ -95,7 +95,7 @@ I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Ga
 | **Terraform state** | Local state (single-dev project) | Remote S3 backend + state locking (did this in my next project, `MoSPI-APIx`) |
 | **Image tags** | `:latest` watched by ArgoCD | Immutable Git SHA tags + ArgoCD Image Updater |
 | **Node sizing** | `3 x t3.small` (33 pod ENI limit) | `t3.medium` or VPC CNI Prefix Delegation for higher pod density |
-| **Socket.IO across replicas** | `sessionAffinity: ClientIP` on `backend-service` + in-memory `onlineUsers` | Add `@socket.io/redis-adapter` + Redis pub/sub so rooms & presence sync across pods |
+| **Socket.IO across replicas** | In-memory rooms & `onlineUsers` (`sessionAffinity: ClientIP` stabilizes a single client's handshake, but two users on different pods cannot share rooms) | Add `@socket.io/redis-adapter` + Redis pub/sub (or keep chat on 1 replica until Redis is added) |
 
 ---
 

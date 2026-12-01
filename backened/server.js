@@ -15,6 +15,8 @@ import contactRouter from './routes/contactRoutes.js'
 import reviewRouter from './routes/reviewRoutes.js'
 import https from 'https'
 import mongoose from 'mongoose'
+import jwt from 'jsonwebtoken'
+import appointmentModel from './models/appointmentModel.js'
 
 
 if (process.env.NODE_ENV === "production") {
@@ -52,20 +54,45 @@ connectCloudinary()
 io.on("connection", (socket) => {
   console.log("CONNECTED:", socket.id);
 
-  socket.on("join_room", ({ room, role }) => {
-    console.log("JOIN:", room, role, socket.id);
-    socket.join(room);
+  socket.on("join_room", async ({ room, role, token }) => {
+    try {
+      const authToken = token || socket.handshake.auth?.token;
+      if (!authToken || !room) {
+        return socket.emit("room_error", { message: "Authentication required" });
+      }
+      const decoded = jwt.verify(authToken, process.env.JWT_SECRET);
+      const callerId = String(decoded.id);
+      const appointment = await appointmentModel.findById(room).select("userId docId");
+      if (!appointment) {
+        return socket.emit("room_error", { message: "Appointment not found" });
+      }
 
-    if (!onlineUsers[room]) onlineUsers[room] = {};
-    onlineUsers[room][role] = socket.id;
+      const isAuthorized =
+        (role === "patient" && callerId === String(appointment.userId)) ||
+        (role === "doctor" && callerId === String(appointment.docId));
+      if (!isAuthorized) {
+        return socket.emit("room_error", { message: "Forbidden: not a participant of this appointment" });
+      }
 
-    io.to(room).emit("online_status", {
-      patient: !!onlineUsers[room]?.patient,
-      doctor: !!onlineUsers[room]?.doctor,
-    });
+      console.log("JOIN:", room, role, socket.id);
+      socket.join(room);
+
+      if (!onlineUsers[room]) onlineUsers[room] = {};
+      onlineUsers[room][role] = socket.id;
+
+      io.to(room).emit("online_status", {
+        patient: !!onlineUsers[room]?.patient,
+        doctor: !!onlineUsers[room]?.doctor,
+      });
+    } catch (err) {
+      socket.emit("room_error", { message: "Invalid or expired token" });
+    }
   });
 
   socket.on("send_message", async (data) => {
+    if (!data?.room || !socket.rooms.has(data.room)) {
+      return socket.emit("room_error", { message: "Join the appointment room before sending messages" });
+    }
     try {
       const savedMessage = await ChatMessage.create({
         appointmentId: data.room,

@@ -223,7 +223,7 @@ const ChatPage = () => {
     }
     //  Wait for connection then join with role info
     const emitJoin = () => {
-      socket.emit("join_room", { room: appointmentId, role: "patient" });
+      socket.emit("join_room", { room: appointmentId, role: "patient", token: localStorage.getItem("token") });
     };
 
     if (socket.connected) {

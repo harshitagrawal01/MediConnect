@@ -55,9 +55,13 @@ I split the app into three parts: a Node.js + Express + Socket.IO API (`backened
 
 - Patients, Doctors, and Admins each authenticate through separate JWT middlewares (`authUser`, `authDoctor`, `authAdmin`), with Brevo SMTP OTP verification during signup and password reset.
 - Each booked appointment gets its own Socket.IO room (`join_room`) supporting live online/offline presence, typing indicators, `message_seen` read receipts persisted in MongoDB, and medical file sharing via Cloudinary.
-- For video calls, `videoController.js` checks that the appointment is paid, active, and not cancelled before signing a 1-hour Agora RTC token scoped to the appointment ID channel.
-- Doctors track booked slots per date in MongoDB (`slots_booked`) to prevent double-booking and release slots automatically on cancellation, paired with Razorpay order creation and server-side payment verification.
+- For video calls, `videoController.js` verifies the caller's JWT against the appointment's `userId` or `docId` (returning `403` on mismatch) and checks that the appointment is paid and active before signing a 1-hour Agora RTC token scoped to the appointment ID channel.
+- Doctors track booked slots per date in MongoDB (`slots_booked`) using an atomic `findOneAndUpdate` check-and-reserve filter, paired with Razorpay order creation and server-side payment verification.
 - Doctors can accept or cancel appointments and track earnings from their dashboard, while Admins onboard doctors and monitor platform-wide bookings.
+
+**Bugs I found and fixed:**
+- *Video token IDOR:* Originally, `/api/video/get-token` only checked that the appointment ID was paid and active — any logged-in user who guessed an appointment ID could request a token for someone else's consultation. I added JWT verification (`token`/`dtoken`) and compared the caller's ID against `appointment.userId` and `appointment.docId`, returning `403 Forbidden` on mismatch.
+- *Slot double-booking race:* My first booking logic read `docData.slots_booked`, checked `.includes(slotTime)` in Node, and saved later — two patients clicking the same slot in the same millisecond could both succeed. I replaced it with a single atomic `doctorModel.findOneAndUpdate({ _id, available: true, "slots_booked.<date>": { $ne: slotTime } }, { $push: ... })` plus a `$pull` rollback if saving the appointment document fails.
 
 ---
 
@@ -91,9 +95,7 @@ I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Ga
 | **Terraform state** | Local state (single-dev project) | Remote S3 backend + state locking (did this in my next project, `MoSPI-APIx`) |
 | **Image tags** | `:latest` watched by ArgoCD | Immutable Git SHA tags + ArgoCD Image Updater |
 | **Node sizing** | `3 x t3.small` (33 pod ENI limit) | `t3.medium` or VPC CNI Prefix Delegation for higher pod density |
-| **Socket.IO across replicas** | In-memory `onlineUsers` map & default Socket.IO adapter across 2 pods | Add `@socket.io/redis-adapter` + sticky sessions so chat & presence sync across pods |
-| **Slot-booking concurrency** | Read-then-write check on `doctor.slots_booked` | Atomic MongoDB `findOneAndUpdate` filter or unique compound index on `(docId, slotDate, slotTime)` |
-| **Video token auth** | Checks appointment payment & status before signing Agora RTC token | Enforce JWT caller-ownership check (`req.userId === appointment.userId` / `docId`) on the token endpoint |
+| **Socket.IO across replicas** | `sessionAffinity: ClientIP` on `backend-service` + in-memory `onlineUsers` | Add `@socket.io/redis-adapter` + Redis pub/sub so rooms & presence sync across pods |
 
 ---
 

@@ -227,50 +227,49 @@ const bookAppointment = async (req, res) => {
   try {
 
     const userId = req.user.id;
-
     const { docId, slotDate, slotTime } = req.body;
+    const slotField = `slots_booked.${slotDate}`;
 
-    const docData = await doctorModel.findById(docId).select('-password');
+    // Atomic check-and-reserve: prevents double-booking race condition under concurrent requests
+    const docData = await doctorModel.findOneAndUpdate(
+      {
+        _id: docId,
+        available: true,
+        [slotField]: { $ne: slotTime },
+      },
+      {
+        $push: { [slotField]: slotTime },
+      },
+      { new: false }
+    ).select('-password');
 
-    if (!docData.available) {
-      return res.json({ success: false, message: "Doctor not available" })
-    }
-
-    let slots_booked = docData.slots_booked;
-
-    if (slots_booked[slotDate]) {
-      if (slots_booked[slotDate].includes(slotTime)) {
-        return res.json({ success: false, message: "slot not available" })
-      }
-      else {
-        slots_booked[slotDate].push(slotTime)
-      }
-    }
-    else {
-      slots_booked[slotDate] = []
-      slots_booked[slotDate].push(slotTime)
+    if (!docData) {
+      return res.json({ success: false, message: "Slot or doctor not available" })
     }
 
     const userData = await userModel.findById(userId).select('-password')
-
-    delete docData.slots_booked
+    const docSnapshot = docData.toObject()
+    delete docSnapshot.slots_booked
 
     const appointmentData = {
       userId,
       docId,
       userData,
-      docData,
-      amount: docData.fees,
+      docData: docSnapshot,
+      amount: docSnapshot.fees,
       slotTime,
       slotDate,
       date: Date.now()
     }
 
-    const newAppointment = new appointmentModel(appointmentData)
-    await newAppointment.save()
-
-    // save new slots data in docData
-    await doctorModel.findByIdAndUpdate(docId, { slots_booked })
+    try {
+      const newAppointment = new appointmentModel(appointmentData)
+      await newAppointment.save()
+    } catch (saveErr) {
+      // Roll back the reserved slot if appointment creation fails
+      await doctorModel.findByIdAndUpdate(docId, { $pull: { [slotField]: slotTime } })
+      throw saveErr
+    }
 
     res.json({ success: true, message: 'Appointment Booked' })
 

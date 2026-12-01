@@ -1,32 +1,32 @@
-# MediConnect — Cloud-Native Telemedicine & Healthcare Platform
+# MediConnect
 
-[![Infrastructure & Container CI Validation](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml/badge.svg)](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml)
+[![CI Validation](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml/badge.svg)](https://github.com/harshitagrawal01/MediConnect/actions/workflows/ci-validate.yml)
 
 **Live Patient App:** [medi-connect-lake.vercel.app](https://medi-connect-lake.vercel.app) | **Doctor & Admin Portal:** [medi-connect-2.vercel.app](https://medi-connect-2.vercel.app)
 
-**MediConnect** is a full-stack telemedicine platform (MERN, Socket.IO, Agora WebRTC, Razorpay) that I originally built as a web app and later re-architected from scratch onto an **AWS EKS Kubernetes** stack with **Terraform, Multi-Stage Docker, GitHub Actions (SonarCloud + Trivy), ArgoCD GitOps, and Grafana**.
+MediConnect is a telemedicine app where patients book doctors, chat in real time, and join video consultations. I first built it as a normal MERN app on Vercel and Render. Later, I moved it to AWS EKS from scratch to learn how real deployments work: Terraform for the infra, multi-stage Docker images, GitHub Actions with SonarCloud and Trivy for CI, ArgoCD for deploys, and Grafana to watch the cluster. This repo is mostly about that second part.
 
-> **Cloud FinOps Note:** I provisioned, deployed, and validated the full 3-tier stack on **Amazon EKS (v1.31)** across private subnets with a NAT Gateway, ArgoCD, and Grafana (see live EKS deployment proofs below). Because keeping an EKS control plane + NAT Gateway + worker nodes running idle costs `$110+/month`, I tore down the AWS cluster after verifying the migration and kept the zero-cost **Vercel + Render** deployment live for public UI demos. Every push to `main` still runs automated Terraform, Kubernetes v1.31 (`kubeconform`), and Multi-Stage Docker build validation in GitHub Actions.
+> **Why the live link is on Vercel/Render:** I deployed and tested the full stack on AWS EKS (screenshots below). Keeping an EKS control plane, NAT Gateway, and three EC2 worker nodes running idle costs over `$110/month`, so I tore the cluster down after verifying everything and kept the free Vercel + Render setup live for UI demos. Every push to `main` still runs Terraform, Kubernetes (`kubeconform`), and Docker build checks in GitHub Actions.
 
 ---
 
-## System Architecture
+## How it fits together
 
 ```mermaid
 flowchart TD
-    Commit["Git Push / PR"] --> Sonar["1. SonarCloud SAST Scan"]
+    Commit["Git Push / PR"] --> Sonar["1. SonarCloud SAST"]
     Sonar --> Build["2. Multi-Stage Docker Build"]
-    Build --> Trivy["3. Aqua Trivy CVE Scan"]
-    Trivy --> ECR["4. Push Verified Image to Amazon ECR"]
-    ECR -.->|"GitOps Auto-Sync"| ArgoCD["ArgoCD (Continuous Delivery)"]
+    Build --> Trivy["3. Trivy CVE Scan"]
+    Trivy --> ECR["4. Push to Amazon ECR"]
+    ECR -.->|"GitOps Auto-Sync"| ArgoCD["ArgoCD"]
 
-    Users["Patients / Doctors / Admins"] --> IGW["AWS VPC (10.0.0.0/16) — Public Subnets + NAT Gateway"]
+    Users["Patients / Doctors / Admins"] --> IGW["AWS VPC (Public Subnets + NAT Gateway)"]
 
-    subgraph EKS["Amazon EKS v1.31 Cluster (Private Subnets, 1-4 Auto-Scaling Nodes)"]
+    subgraph EKS["Amazon EKS v1.31 (Private Subnets, 3x t3.small)"]
         direction LR
-        FrontendPods["Frontend Deployment\n2 Replicas (nginx:alpine)"]
-        AdminPods["Admin Deployment\n2 Replicas (nginx:alpine)"]
-        BackendPods["Backend API & Socket.IO\n2 Replicas (Non-Root node:24-alpine)"]
+        FrontendPods["Frontend (2 pods, Nginx)"]
+        AdminPods["Admin (2 pods, Nginx)"]
+        BackendPods["Backend API + Socket.IO (2 pods, Node 24)"]
     end
 
     ArgoCD --> FrontendPods
@@ -37,116 +37,114 @@ flowchart TD
     IGW --> AdminPods
     IGW --> BackendPods
 
-    EKS -.->|"Cluster & Pod Metrics"| Grafana["Grafana Observability Dashboards"]
+    EKS -.-> Grafana["Grafana Dashboards"]
 
     BackendPods --> Mongo[("MongoDB Atlas")]
-    BackendPods --> Cloudinary["Cloudinary CDN"]
+    BackendPods --> Cloudinary["Cloudinary"]
     BackendPods --> Agora["Agora WebRTC"]
-    BackendPods --> Razorpay["Razorpay Payments"]
+    BackendPods --> Razorpay["Razorpay"]
     BackendPods --> Brevo["Brevo SMTP"]
 ```
 
 ---
 
-## Key Engineering Highlights
+## What I built (and what broke along the way)
 
-### 1. Infrastructure as Code (`terraform/`)
-- Provisioned a custom **Multi-AZ AWS VPC (`10.0.0.0/16`)** across `us-east-1a` and `us-east-1b` with isolated Public (`10.0.1.0/24`, `10.0.2.0/24`) and Private (`10.0.3.0/24`, `10.0.4.0/24`) subnets, Internet Gateway, Elastic IP + NAT Gateway, IAM roles, and a managed **Amazon EKS v1.31** node group (`min=1`, `desired=3`, `max=4` `t3.small` nodes).
+### 1. AWS VPC and EKS with Terraform (`terraform/`)
+I wrote the VPC, public/private subnets across two AZs, Internet Gateway, NAT Gateway, IAM roles, and the EKS v1.31 node group in Terraform.
 
-### 2. Hardened Multi-Stage Containers & Kubernetes Resilience (`k8s/` & `Dockerfile`)
-- **Backend (`backened/Dockerfile`):** Multi-stage `node:24-alpine` build stripping dev dependencies (`--omit=dev`) and executing under a dedicated non-root user (`appuser:appgroup`).
-- **Frontends (`fronted/Dockerfile`, `admin/Dockerfile`):** Compiles React 19 + Vite bundles in Node 24 and serves static assets via `nginx:alpine` with custom SPA routing (`nginx.conf`).
-- **Kubernetes Probes & Resource Guards (`k8s/`):** All 3 deployments run 2 replicas with explicit CPU/Memory `requests` and `limits` (preventing noisy-neighbor OOM crashes). The backend separates **`readinessProbe`** (`/api/health`, which checks live MongoDB Atlas connectivity `mongoose.connection.readyState === 1`) from **`livenessProbe`** (`/`, which checks only Node.js process health so an external DB blip never triggers a pod restart loop / `CrashLoopBackOff`).
+**What broke:** The first time I brought the cluster up, the worker nodes in the private subnets could not join the EKS control plane because of a route-table/NAT misconfiguration. Once that was fixed, installing ArgoCD and Grafana ran out of room on smaller instances, so I bumped the node group to `3 x t3.small` (each `t3.small` supports up to 11 pods under AWS VPC CNI ENI limits, giving 33 pod slots across the cluster).
 
-### 3. DevSecOps CI/CD, GitOps & Observability (`.github/workflows/`)
-- **3 Path-Filtered Delivery Pipelines (`backend.yml`, `frontend.yml`, `admin.yml`):** Run **SonarCloud SAST** static analysis (which surfaced 13 legacy security findings & code duplications for remediation), build multi-stage Docker images, run **Aqua Trivy** container vulnerability scans (`CRITICAL/HIGH` OS & library CVEs — configured in audit/report mode with `exit-code: '0'` during migration; flip to `exit-code: '1'` for a hard blocking gate), and push images to **Amazon ECR**.
-- **Main-Branch CI Validation (`ci-validate.yml`):** Automatically runs offline `terraform validate`, strict Kubernetes v1.31 schema validation (`kubeconform`), and all 3 Docker builds on every push to `main`.
-- **GitOps & Monitoring:** Continuous delivery managed via **ArgoCD** (`Synced` & `Healthy` across 17 cluster resources) with **Grafana** dashboards tracking cluster-level and `mediconnect` pod-level CPU/memory telemetry.
+### 2. Containers and Kubernetes manifests (`k8s/`, `Dockerfile`)
+- The backend runs on `node:24-alpine` using a two-stage build (`--omit=dev`) and drops privileges to a non-root `appuser`.
+- The patient and admin React apps build in Node and are served by `nginx:alpine` with SPA fallback routing (`nginx.conf`).
+- Each tier runs 2 replicas with CPU/memory `requests` and `limits` so one misbehaving pod cannot starve the node.
 
-### 4. Cluster Architecture & Design Notes (Trade-Offs)
-| Area | Current Implementation | Next Hardening Step |
-| :--- | :--- | :--- |
-| **Traffic & Ingress** | Per-tier Kubernetes `LoadBalancer` Services (`k8s/*-service.yaml`) | Consolidate behind AWS ALB Ingress Controller + ACM TLS + custom domain |
-| **Secrets Management** | Kubernetes `Secret` (`mediconnect-backend-secret` via `envFrom`) | AWS Secrets Manager + External Secrets Operator |
-| **Terraform State** | Local state (single-developer migration) | Remote S3 backend + DynamoDB locking (implemented in my follow-up `MoSPI-APIx` project) |
-| **ArgoCD & Image Tags** | Watches `k8s/` on Git with auto-sync; `:latest` image tags | Immutable Git SHA tags + ArgoCD Image Updater |
-| **Node Sizing & ENI Limits** | `3 x t3.small` nodes (`11` max pods/node under AWS VPC CNI ENI limits = `33` pod capacity), fitting 6 app pods + 7 ArgoCD + monitoring + `kube-system` | Upgrade to `t3.medium` or enable VPC CNI Prefix Delegation for higher pod density |
+**Health probe lesson:** Initially I pointed both `readinessProbe` and `livenessProbe` at `/api/health`, which checks if MongoDB Atlas is connected. If MongoDB blips for a minute, Kubernetes would see liveness fail and restart every backend pod in a loop. I split them so `readinessProbe` hits `/api/health` (stops sending traffic if DB drops) while `livenessProbe` hits `/` (only checks that Node is still alive).
 
-### 5. Full-Stack Telemedicine Features
-- **3-Tier JWT RBAC:** Separate authentication middlewares (`authUser`, `authDoctor`, `authAdmin`) with Brevo OTP email verification.
-- **Real-Time Chat & HD Video:** Room-scoped **Socket.IO** messaging (live online/offline presence, typing indicators, `message_seen` read receipts, medical report uploads via Cloudinary) and server-signed **Agora WebRTC** video consultation channels.
-- **Appointments & Payments:** Slot locking, doctor accept/cancel workflows, earnings tracking, and **Razorpay** payment verification.
+### 3. CI/CD, GitOps, and Monitoring (`.github/workflows/`)
+- Three path-filtered workflows (`backend.yml`, `frontend.yml`, `admin.yml`) run SonarCloud, build the image, scan it with Trivy, and push to ECR. Trivy is currently set to `exit-code: '0'` (report mode) while migrating; flipping it to `'1'` turns it into a blocking gate. SonarCloud flagged 13 legacy security issues and code duplications that are tracked for cleanup.
+- `ci-validate.yml` runs on every push to `main` without AWS credentials: `terraform validate`, `kubeconform` against Kubernetes 1.31, and all three Docker builds.
+- ArgoCD watches `k8s/` and keeps the 6 app pods synced, while Grafana tracks cluster and pod-level CPU/memory.
+
+### 4. The app itself
+Three roles (Patient, Doctor, Admin) with JWT auth and Brevo OTP verification, appointment booking with Razorpay payment verification, room-scoped Socket.IO chat (online status, typing indicators, read receipts, Cloudinary medical reports), and Agora WebRTC video calls.
 
 ---
 
-## Quick Local Setup & Offline Verification
+## Trade-offs and what I would change next
 
-### Option 1: Run Full 3-Tier Stack Locally with Docker Compose
+| Area | What I used | What I would change in production |
+| :--- | :--- | :--- |
+| **Traffic** | Per-tier `LoadBalancer` Services | Put everything behind one AWS ALB Ingress + ACM TLS + custom domain |
+| **Secrets** | Plain Kubernetes `Secret` (`envFrom`) | AWS Secrets Manager + External Secrets Operator |
+| **Terraform state** | Local state (single-dev project) | Remote S3 backend + state locking (did this in my next project, `MoSPI-APIx`) |
+| **Image tags** | `:latest` watched by ArgoCD | Immutable Git SHA tags + ArgoCD Image Updater |
+| **Node sizing** | `3 x t3.small` (33 pod ENI limit) | `t3.medium` or VPC CNI Prefix Delegation for higher pod density |
+
+---
+
+## Run or verify locally
+
+### Run all 3 services with Docker Compose
 ```bash
 git clone https://github.com/harshitagrawal01/MediConnect.git
 cd MediConnect
 
-# Add your environment variables in backened/.env (see Environment Variables below)
+# Add your env vars in backened/.env (template at the bottom)
 docker compose up --build
 ```
-- **Patient App:** `http://localhost:5173`
-- **Doctor & Admin Portal:** `http://localhost:5174`
-- **Backend API & Health Probe:** `http://localhost:4000/api/health`
+- Patient UI: `http://localhost:5173`
+- Doctor/Admin UI: `http://localhost:5174`
+- Backend health check: `http://localhost:4000/api/health`
 
-### Option 2: Verify Terraform & Kubernetes Manifests Offline (No AWS Account Needed)
+### Verify Terraform and Kubernetes manifests offline
 ```bash
-# Validate Terraform VPC & EKS IaC
 (cd terraform && terraform init -backend=false && terraform validate)
-
-# Validate Kubernetes v1.31 Deployments & Services (requires kubeconform)
 kubeconform -kubernetes-version 1.31.0 -summary -strict k8s/
 ```
 
 ---
 
-## Live AWS EKS, ArgoCD & Grafana Deployment Proofs
+## Live EKS deployment screenshots
 
-### 1. ArgoCD GitOps Application Tree (Healthy & Synced — 6 Running Pods Across 3 Tiers)
+**ArgoCD** — `mediconnect` synced and healthy across all 3 tiers (6 pods running):
 ![ArgoCD GitOps Tree](docs/screenshots/01-argocd-gitops-tree.png)
 
-### 2. Amazon EKS v1.31 Cluster (`mediconnect-cluster` — Active in `us-east-1`)
+**Amazon EKS** — `mediconnect-cluster` active on Kubernetes 1.31 in `us-east-1`:
 ![AWS EKS Active Cluster](docs/screenshots/02-aws-eks-cluster-active.png)
 
-### 3. Grafana Observability — Cluster Compute Resources (`argocd`, `mediconnect`, `monitoring`)
+**Grafana (Cluster)** — CPU and memory across `argocd`, `mediconnect`, and `monitoring`:
 ![Grafana Cluster Metrics](docs/screenshots/03-grafana-cluster-metrics.jpg)
 
-### 4. Grafana Observability — `mediconnect` Namespace Pod-Level CPU Telemetry
+**Grafana (Namespace Pods)** — pod-level CPU usage for the 6 MediConnect pods:
 ![Grafana Namespace Pods](docs/screenshots/04-grafana-namespace-pods.jpg)
 
-### 5. GitHub Actions — 3 Independent Path-Filtered DevSecOps CI/CD Pipelines
+**GitHub Actions** — independent path-filtered pipelines for backend, frontend, and admin:
 ![GitHub Actions Pipelines](docs/screenshots/05-github-actions-pipelines.jpg)
 
-### 6. SonarCloud SAST — Automated Security & Code Quality Scan
+**SonarCloud** — automated static analysis run from CI:
 ![SonarCloud SAST Overview](docs/screenshots/06-sonarcloud-sast-overview.png)
 
 ---
 
-## Repository Structure
+## Repo layout
 
 ```text
 MediConnect/
-├── .github/workflows/
-│   ├── ci-validate.yml          # Main-branch CI: Terraform Validate, kubeconform K8s v1.31 Check, 3-Tier Docker Builds
-│   ├── backend.yml              # Backend DevSecOps Pipeline (SonarCloud -> Docker -> Trivy -> Amazon ECR)
-│   ├── frontend.yml             # Patient Frontend DevSecOps Pipeline (SonarCloud -> Docker -> Trivy -> Amazon ECR)
-│   └── admin.yml                # Admin Portal DevSecOps Pipeline (SonarCloud -> Docker -> Trivy -> Amazon ECR)
-├── terraform/                   # Multi-AZ AWS VPC (10.0.0.0/16), Subnets, NAT Gateway, IAM & EKS v1.31 IaC
-├── k8s/                         # 2-Replica Deployments (Resource Limits + Health Probes) & Services
-├── docker-compose.yml           # 1-command local 3-tier Docker Compose stack with healthchecks
-├── backened/                    # Express 5 + Socket.IO + Mongoose API & Non-Root Node 24 Alpine Dockerfile
-├── fronted/                     # Patient Web App (React 19, Vite, Tailwind) & Multi-Stage Nginx Dockerfile
-├── admin/                       # Doctor & Admin Dashboard (React 19, Vite, Tailwind) & Multi-Stage Nginx Dockerfile
-└── docs/screenshots/            # Live AWS EKS, ArgoCD, Grafana, GitHub Actions & SonarCloud Proofs
+├── .github/workflows/   # ci-validate.yml (main) + backend/frontend/admin ECR pipelines
+├── terraform/           # VPC, subnets, NAT Gateway, IAM, and EKS v1.31 cluster
+├── k8s/                 # Deployments (resource limits + probes) and Services
+├── docker-compose.yml   # Local 3-tier stack with backend healthcheck
+├── backened/            # Express + Socket.IO API and non-root Node 24 Dockerfile
+├── fronted/             # Patient React app and Nginx Dockerfile
+├── admin/               # Doctor/Admin React app and Nginx Dockerfile
+└── docs/screenshots/    # EKS, ArgoCD, Grafana, Actions, and SonarCloud screenshots
 ```
 
 ---
 
-## Environment Variables (`backened/.env`)
+## Backend `.env` template (`backened/.env`)
 
 ```env
 PORT=4000
